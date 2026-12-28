@@ -7,6 +7,12 @@ object Stats {
     var swipesSent = 0
     var swipesCancelled = 0
     var movesSeen = 0
+
+    /** Videos that went by while Heavy was out of the way although the feed was heavy. */
+    var movesMissed = 0
+
+    /** Why the overlay was removed, and how often. */
+    val steppedAside = sortedMapOf<String, Int>()
     var taps = 0
     var tapsFailed = 0
     var caughtOwnTouch = 0
@@ -23,7 +29,8 @@ object Stats {
     fun report() = """
         State: $state
         Drags absorbed: $absorbed
-        Swipes sent / cut off: $swipesSent / $swipesCancelled, moves seen: $movesSeen
+        Swipes sent / cut off: $swipesSent / $swipesCancelled, moves seen: $movesSeen, missed: $movesMissed
+        Stepped aside: ${steppedAside.entries.joinToString { "${it.key} ${it.value}" }.ifEmpty { "never" }}
         Taps passed on / failed: $taps / $tapsFailed
         Added tap delay, last / worst: $lastTapDelayMs / $worstTapDelayMs ms
         Own touches caught by mistake: $caughtOwnTouch

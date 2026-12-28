@@ -20,8 +20,8 @@ The APK is `app/build/outputs/apk/release/app-release.apk`. To sign it with your
 ## Install, enable, uninstall
 
 - With a computer: turn on USB debugging, then `adb install -r app-release.apk`. On the phone: open the APK and allow the install. Play Protect may object.
-- Open Heavy, read what it does, and tap **Turn on in accessibility settings**. If Android says the setting is restricted: Settings > Apps > Heavy > ⋮ > **Allow restricted settings**, then try again.
-- **Turn Heavy off** in the app stops it. Uninstall it like any app, or with `adb uninstall app.heavy`.
+- Open Heavy, read what it does, and tap **Turn on in accessibility settings**. If Android says the setting is restricted: **Open app info** > ⋮ > **Allow restricted settings**, then try again.
+- **Settings > Turn Heavy off** stops it. Uninstall it like any app, or with `adb uninstall app.heavy`.
 
 ## How it works
 
@@ -33,18 +33,18 @@ The APK is `app/build/outputs/apk/release/app-release.apk`. To sign it with your
 - `PictureView` shows the drag. Android cancels every injected swipe while a real finger is on the screen, so the real video cannot move during a drag. Heavy moves a picture of it instead, held in graphics memory until the drag ends. This needs Android 14; before that the video stays still during a drag.
 - Taps are repeated below the overlay, which is untouchable for that moment. If it still catches one, the tap is sent again.
 
-**Leaving for another app.** Android sends no event when an app outside the service's package list opens. So while a feed is open, and only then, the list is lifted and window events from all apps arrive. They only trigger a new check of what is in front. The list is put back when the feed closes. If anything is unclear, the overlay goes.
+**Leaving for another app.** Android sends no event when an app outside the service's package list opens. So while a feed is open, and only then, the list is lifted and window events from all apps arrive. They only trigger a new check of what is in front. The list is put back when the feed closes. If anything is unclear, the overlay goes. A strip at the top or bottom, such as the status bar or a notification, does not count: the overlay makes room for it. **Settings > Test numbers** lists why the overlay went away, and how often.
 
 ## Measured
 
-Release build 0.3 on an Android 15 emulator, with stand-in apps for the feeds:
+Release build on an Android 15 emulator with stand-in apps for the feeds, except where it says phone:
 
 | | Target | Measured | Command |
 |---|---|---|---|
-| APK | under 1 MB | 68 KB | `ls -l app-release.apk` |
+| APK | under 1 MB | 91 KB | `ls -l app-release.apk` |
 | Memory, settings closed | under 40 MB PSS | 15 to 16 MB | `adb shell dumpsys meminfo app.heavy` |
 | CPU with nothing happening, 40 s | about 0% | 0 ticks | `utime + stime` in `/proc/<pid>/stat` |
-| CPU while scrolling | under 3% | not measured, the emulator is too slow | **Test numbers** in the app |
+| CPU while scrolling | under 3% | 32% of one core on a phone with 0.3, target missed | **Test numbers** in the app |
 | Added tap delay | | not measured, the emulator is too slow | **Test numbers** in the app |
 
 `adb shell dumpsys activity service app.heavy/.HeavyService` prints the same test numbers.

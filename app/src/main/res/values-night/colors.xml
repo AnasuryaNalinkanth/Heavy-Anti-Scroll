@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ground">#121415</color>
+    <color name="panel">#1D2022</color>
+    <color name="ink">#F0F2F2</color>
+    <color name="ink_soft">#A0A8AB</color>
+    <color name="line">#33383B</color>
+    <color name="iron">#D5DADB</color>
+    <color name="heavy">#F0563F</color>
+</resources>

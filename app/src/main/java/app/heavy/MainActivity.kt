@@ -1,157 +1,193 @@
 package app.heavy
 
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.View
-import android.widget.Button
-import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
-import android.widget.Switch
-import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import kotlin.math.ceil
 
-/** The only screen: status, settings, what the service reads, and test numbers. */
+/** The only activity. Its pages: home (or setup, while Heavy is off), settings, privacy, numbers. */
 class MainActivity : Activity() {
+    private enum class Page { HOME, SETTINGS, PRIVACY, NUMBERS }
+
     private lateinit var store: Store
-    private lateinit var column: LinearLayout
-    private lateinit var status: TextView
-    private lateinit var turnOn: Button
-    private lateinit var turnOff: Button
-    private lateinit var weight: TextView
-    private lateinit var numbers: TextView
+    private var page = Page.HOME
+    private var shownOn = false
+    private var refresh: () -> Unit = {}
+    private var onBack: OnBackInvokedCallback? = null
 
     private val service get() = HeavyService.instance
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
-        val pad = dp(20)
-        column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-        }
+        page = Page.entries[savedInstanceState?.getInt("page") ?: 0]
+    }
 
-        status = text(size = 26f)
-        // Before it is on, what Heavy reads comes above the button that turns it on.
-        if (service == null) disclosure()
-        turnOn = button(R.string.open_settings) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        turnOff = button(R.string.turn_off) {
-            service?.disableSelf()
-            refreshSoon()
-        }
-
-        weight = text(top = 16)
-        button(R.string.reset) {
-            store.resetWeight()
-            refresh()
-        }
-
-        heading(R.string.apps)
-        for (feed in Feed.ALL) {
-            add(Switch(this).apply {
-                text = feed.name
-                textSize = 16f
-                minHeight = dp(48)
-                isChecked = store.isOn(feed)
-                setOnCheckedChangeListener { _, on ->
-                    store.setOn(feed, on)
-                    service?.applySettings()
-                }
-            })
-        }
-
-        slider(0, 30, store.freeSwipes, { getString(R.string.free_swipes, it) }) { store.freeSwipes = it }
-        slider(2, 20, store.swipesToStop / 5, { getString(R.string.to_stop, it * 5) }) { store.swipesToStop = it * 5 }
-        slider(1, 20, (store.recoveryPerMinute * 4).toInt(), { getString(R.string.recovery, (it / 4f).toString()) }) {
-            store.recoveryPerMinute = it / 4f
-        }
-
-        if (service != null) disclosure()
-        heading(R.string.numbers)
-        numbers = text(size = 13f)
-
-        setContentView(ScrollView(this).apply {
-            fitsSystemWindows = true
-            addView(column)
-        })
+    override fun onSaveInstanceState(state: Bundle) {
+        super.onSaveInstanceState(state)
+        state.putInt("page", page.ordinal)
     }
 
     override fun onResume() {
         super.onResume()
-        refresh()
-        refreshSoon()
+        open(page)
+        checkSoon()
     }
 
-    /** Turning on or off takes a moment to arrive. */
-    private fun refreshSoon() {
-        status.postDelayed(::refresh, 500)
+    /** Turning the service on or off takes a moment to arrive. */
+    private fun checkSoon() {
+        window.decorView.postDelayed({ if (shownOn != (service != null)) open(page) else refresh() }, 500)
     }
 
-    private fun refresh() {
-        val on = service != null
-        status.setText(if (on) R.string.status_on else R.string.status_off)
-        turnOn.visibility = if (on) View.GONE else View.VISIBLE
-        turnOff.visibility = if (on) View.VISIBLE else View.GONE
-
-        val now = store.weight(inFeed = false)
-        val beyond = now - store.freeSwipes
-        weight.text = listOfNotNull(
-            when {
-                beyond < 0f -> getString(R.string.weight_free, ceil(-beyond).toInt())
-                beyond >= store.swipesToStop -> getString(R.string.weight_stopped)
-                else -> getString(R.string.weight_heavy, (beyond * 100 / store.swipesToStop).toInt())
-            },
-            if (beyond > 0f) getString(R.string.light_in, ceil(beyond / store.recoveryPerMinute).toInt()) else null,
-            getString(R.string.today, store.today()),
-        ).joinToString("\n")
-        numbers.text = Stats.report()
-    }
-
-    // --- Small helpers to build the screen ---
-
-    private fun disclosure() {
-        heading(R.string.what_title)
-        text(size = 15f).setText(R.string.what)
-    }
-
-    private fun heading(title: Int) {
-        text(size = 20f, top = 28).setText(title)
-    }
-
-    private fun text(size: Float = 16f, top: Int = 0) = add(TextView(this).apply {
-        textSize = size
-        setPadding(0, dp(top), 0, dp(8))
-    })
-
-    private fun button(label: Int, onClick: () -> Unit) = add(Button(this).apply {
-        setText(label)
-        setOnClickListener { onClick() }
-    })
-
-    private fun slider(from: Int, to: Int, value: Int, label: (Int) -> String, onChange: (Int) -> Unit) {
-        val title = text(top = 16)
-        title.text = label(value)
-        add(SeekBar(this).apply {
-            min = from
-            max = to
-            progress = value
-            minimumHeight = dp(40)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                    title.text = label(progress)
-                    if (fromUser) onChange(progress)
-                }
-
-                override fun onStartTrackingTouch(bar: SeekBar) = Unit
-                override fun onStopTrackingTouch(bar: SeekBar) = refresh()
-            })
+    private fun open(next: Page) {
+        page = next
+        shownOn = service != null
+        refresh = {}
+        val column = Column(this).apply { setPadding(dp(20), dp(20), dp(20), dp(32)) }
+        when {
+            next == Page.SETTINGS -> column.settings()
+            next == Page.PRIVACY -> column.privacy()
+            next == Page.NUMBERS -> column.numbers()
+            shownOn -> column.home()
+            else -> column.setup()
+        }
+        setContentView(ScrollView(this).apply {
+            fitsSystemWindows = true
+            isFillViewport = true
+            addView(column)
         })
+        refresh()
+        listenForBack(next != Page.HOME)
     }
 
-    private fun <T : View> add(view: T): T = view.also(column::addView)
+    // --- Pages ---
 
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun Column.home() {
+        heading(R.string.on, top = 0)
+        val picture = put(WeightView(context), top = 8, height = dp(260))
+        val state = title("", top = 28)
+        val detail = body()
+        refresh = {
+            val beyond = store.weight(inFeed = false) - store.freeSwipes
+            picture.set((beyond / store.swipesToStop).coerceIn(0f, 1f))
+            state.text = when {
+                beyond < 0f -> ceil(-beyond).toInt().let { resources.getQuantityString(R.plurals.free_left, it, it) }
+                beyond >= store.swipesToStop -> getString(R.string.stopped)
+                else -> getString(R.string.percent_heavy, (beyond * 100 / store.swipesToStop).toInt())
+            }
+            val minutes = ceil(beyond / store.recoveryPerMinute).toInt()
+            detail.text = listOf(
+                if (minutes > 0) resources.getQuantityString(R.plurals.light_in, minutes, minutes) else getString(R.string.then_heavier),
+                resources.getQuantityString(R.plurals.today, store.today(), store.today()),
+            ).joinToString("\n")
+        }
+        appSwitches()
+        panel { link(R.string.settings) { open(Page.SETTINGS) } }
+    }
+
+    private fun Column.setup() {
+        put(WeightView(context), height = dp(200)).set(0.5f)
+        title(getString(R.string.setup_title), top = 28)
+        body(getString(R.string.setup_text))
+        heading(R.string.privacy)
+        body(getString(R.string.privacy_short))
+        panel { link(R.string.privacy_more) { open(Page.PRIVACY) } }
+        mainButton(R.string.turn_on) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        body(getString(R.string.restricted), top = 24)
+        quietButton(R.string.app_info) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
+    }
+
+    private fun Column.settings() {
+        title(getString(R.string.settings))
+        panel(top = 20) {
+            slider(R.string.free_swipes, 0, 30, store.freeSwipes, Int::toString) { store.freeSwipes = it }
+            slider(R.string.to_stop, 2, 20, store.swipesToStop / 5, { "${it * 5}" }) { store.swipesToStop = it * 5 }
+            slider(R.string.recovery, 1, 20, (store.recoveryPerMinute * 4).toInt(), { "${it / 4f}" }) {
+                store.recoveryPerMinute = it / 4f
+            }
+        }
+        panel {
+            link(R.string.privacy) { open(Page.PRIVACY) }
+            link(R.string.numbers) { open(Page.NUMBERS) }
+        }
+        panel {
+            link(R.string.reset, opens = false) {
+                confirm(R.string.reset, R.string.reset_text) {
+                    store.resetWeight()
+                    open(Page.HOME)
+                }
+            }
+            if (service != null) link(R.string.turn_off, opens = false) {
+                confirm(R.string.turn_off, R.string.turn_off_text) {
+                    service?.disableSelf()
+                    page = Page.HOME
+                    checkSoon()
+                }
+            }
+        }
+    }
+
+    private fun Column.privacy() {
+        title(getString(R.string.privacy))
+        body(getString(R.string.privacy_text), top = 16)
+    }
+
+    private fun Column.numbers() {
+        title(getString(R.string.numbers))
+        body(getString(R.string.numbers_text))
+        val report = body(top = 20).apply { textSize = 14f }
+        refresh = { report.text = "Heavy ${packageManager.getPackageInfo(packageName, 0).versionName}\n${Stats.report()}" }
+        mainButton(R.string.copy) {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Heavy", report.text))
+        }
+    }
+
+    private fun Column.appSwitches() {
+        heading(R.string.apps)
+        panel {
+            for (feed in Feed.ALL) switch(feed.name, store.isOn(feed)) { on ->
+                store.setOn(feed, on)
+                service?.applySettings()
+            }
+        }
+    }
+
+    private fun confirm(title: Int, text: Int, onYes: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(text)
+            .setPositiveButton(title) { _, _ -> onYes() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    // --- Back ---
+
+    private fun goBack() = open(if (page == Page.SETTINGS || !shownOn) Page.HOME else Page.SETTINGS)
+
+    private fun listenForBack(listen: Boolean) {
+        if (Build.VERSION.SDK_INT < 33) return
+        onBack?.let(onBackInvokedDispatcher::unregisterOnBackInvokedCallback)
+        onBack = if (listen) OnBackInvokedCallback { goBack() } else null
+        onBack?.let { onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it) }
+    }
+
+    @Deprecated("Only called before Android 13")
+    @SuppressLint("GestureBackNavigation") // Newer versions use the callback above.
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (page == Page.HOME) super.onBackPressed() else goBack()
+    }
 }

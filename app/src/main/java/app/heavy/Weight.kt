@@ -36,13 +36,11 @@ object Weight {
 
     /**
      * How far the picture has moved for this much effort. At first it follows the finger one to
-     * one, later less and less. Past the required effort it has broken loose and follows one to
-     * one again. At the full stop only a little give is left.
+     * one, later less and less, and it stays that heavy past the required effort. At the full
+     * stop only a little give is left.
      */
     fun pictureShift(effort: Float, required: Float): Float {
-        val travel = min(PICTURE_TRAVEL, required)
-        if (effort > required) return travel + (effort - required)
-        val pulled = effort / required * travel
+        val pulled = effort / required * min(PICTURE_TRAVEL, required)
         return max(pulled, min(effort, GIVE * (1f - exp(-3f * effort))))
     }
 }

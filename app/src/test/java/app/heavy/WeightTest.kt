@@ -34,9 +34,9 @@ class WeightTest {
         assertEquals(0.1f, Weight.pictureShift(0.1f, required(0)), 1e-4f)
     }
 
-    @Test fun `there is no jump when it breaks loose`() {
+    @Test fun `it never breaks loose, however far you drag`() {
         assertEquals(Weight.PICTURE_TRAVEL, Weight.pictureShift(required(20), required(20)), 1e-4f)
-        assertEquals(Weight.PICTURE_TRAVEL, Weight.pictureShift(required(20) + 1e-5f, required(20)), 1e-3f)
+        assertEquals(2 * Weight.PICTURE_TRAVEL, Weight.pictureShift(2 * required(20), required(20)), 1e-4f)
     }
 
     @Test fun `at the full stop it only gives a little, however long you drag`() {

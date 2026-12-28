@@ -134,9 +134,9 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 val open = feed ?: return requestCheck(CONTENT_DELAY_MS)
                 if (event.packageName?.toString() !in open.packages) return
-                // Instagram keeps a hidden copy of its pager, which also reports scrolling.
-                if (event.source?.isVisibleToUser == false) return
                 val now = SystemClock.uptimeMillis()
+                // Instagram keeps a hidden copy of its pager, which also reports scrolling.
+                if (overlay == null && event.source?.isVisibleToUser == false) return
                 counter.scrolled(now, event.fromIndex, event.itemCount, event.scrollDeltaX, event.scrollDeltaY)
                 requestCheck(MoveCounter.QUIET_MS + 50)
             }
@@ -216,9 +216,12 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
             feedWindow = window.id
             window.getBoundsInScreen(feedBounds)
             shrinkToVideo()
+            covered.forEach(::makeRoomFor)
             if (area.isEmpty) return see(Feed.Sight.ABSENT, "no room for the overlay")
             // Keyboard, notification shade, incoming call, lock screen, floating video.
+            // Small floating things, such as an edge handle, must not open a way around Heavy.
             for (rect in covered) {
+                if (rect.width() * rect.height() < screen.width() * screen.height() / SMALL_PART) continue
                 if (Rect.intersects(rect, area)) return see(Feed.Sight.COVERED, "something is on top")
             }
             sight = Feed.Sight.CLEAR
@@ -251,6 +254,7 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
             // With the overlay up, swipes are counted when they are sent.
             if (overlay == null) {
                 if (move > 0) {
+                    if (store.beyondFree() >= 0f) Stats.movesMissed++
                     store.countSwipe()
                     countedAt = now
                 } else if (move < 0 && now - countedAt < UNDO_MS) {
@@ -285,7 +289,18 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         area.left = maxOf(area.left, screen.left + dp(if (all) THIN_EDGE_DP else EDGE_DP))
         area.right = minOf(area.right, screen.right - dp(if (all) THIN_EDGE_DP else BUTTONS_DP))
         area.top = maxOf(area.top, screen.top + dp(if (all) STATUS_BAR_DP else TOP_DP))
-        area.bottom = minOf(area.bottom - dp(SEEK_DP), screen.bottom - dp(BOTTOM_DP))
+        // Swipes forward start in the gap above the seek bar. At the full stop none are sent.
+        val gap = if (store.required().isInfinite()) 0 else dp(SEEK_DP)
+        area.bottom = minOf(area.bottom - gap, screen.bottom - dp(BOTTOM_DP))
+    }
+
+    /**
+     * The status bar, a notification that pops up or a call banner only takes a strip at the top,
+     * and its height differs per phone. The overlay goes below it instead of giving up.
+     */
+    private fun makeRoomFor(strip: Rect) {
+        if (strip.top <= screen.top && strip.bottom <= screen.height() / 4) area.top = maxOf(area.top, strip.bottom)
+        if (strip.bottom >= screen.bottom && strip.top >= screen.height() * 3 / 4) area.bottom = minOf(area.bottom, strip.top)
     }
 
     @Suppress("DEPRECATION") // The replacement needs API 30.
@@ -338,6 +353,7 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         }
         val view = overlay ?: return
         overlay = null
+        Stats.steppedAside.merge(why, 1, Int::plus)
         main.removeCallbacks(restoreTouch)
         manager.removeViewImmediate(view)
     }
@@ -539,6 +555,9 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         private const val STRUCTURE = AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE or
             AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED or
             AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED
+
+        /** Windows smaller than this part of the screen do not count as covering the video. */
+        private const val SMALL_PART = 25
 
         private const val EDGE_DP = 32
         private const val THIN_EDGE_DP = 12

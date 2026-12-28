@@ -5,7 +5,7 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_heavy"
+        android:icon="@mipmap/ic_heavy"
         android:label="@string/app_name"
         android:theme="@style/Heavy">
 
