@@ -18,6 +18,8 @@ class DragTracker(
 
     /** Enough effort was reached and the finger has not lifted yet. */
     private var ready = false
+    private var total = 0f
+    private var back = 0f
 
     var startX = 0f; private set
     var startY = 0f; private set
@@ -26,6 +28,7 @@ class DragTracker(
     fun down(x: Float, y: Float, now: Long) {
         mode = Mode.UNDECIDED
         ready = false
+        back = 0f
         startX = x
         startY = y
         startAt = now
@@ -41,15 +44,28 @@ class DragTracker(
                 else -> Mode.DOWN
             }
         }
+        if (mode == Mode.DOWN) back = (y - startY) / screenHeight
         if (mode != Mode.UP) return false
         val up = lastY - y
         lastY = y
         if (up <= 0f) return false
-        val total = effort.add(up / screenHeight, now)
+        total = effort.add(up / screenHeight, now)
         if (ready || total < required) return false
         ready = true
         return true
     }
+
+    val fingerDown get() = mode != Mode.IDLE
+
+    /** Where the picture belongs now, in screen heights above its normal place. */
+    fun pictureShift(now: Long, required: Float): Float = when {
+        mode == Mode.DOWN -> -back.coerceAtLeast(0f)
+        ready -> Weight.pictureShift(total, required) // Broken loose: it waits for the finger to lift.
+        else -> Weight.pictureShift(effort.at(now), required)
+    }
+
+    /** How much of the needed effort is there, from 0 to 1 and beyond. */
+    fun progress(now: Long, required: Float) = effort.at(now) / required
 
     fun up(now: Long): Outcome {
         val outcome = when (mode) {

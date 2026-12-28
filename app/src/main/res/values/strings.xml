@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Heavy</string>
-    <string name="service_description">Makes YouTube Shorts physically heavier to scroll. Heavy looks at the layout of the YouTube app to find the Shorts player. It does not store or send anything it sees.</string>
-    <string name="disclosure">This is a proof build. It works only in YouTube Shorts, at one fixed weight.\n\nWhat the service reads: the names and positions of layout elements in YouTube, to tell when Shorts is open and where the buttons are. While Shorts is open it also hears that some other app or panel has opened, so it can get out of the way at once.\n\nWhat it does: puts a transparent layer over the video, measures your drags, and sends one swipe when you have dragged enough. Taps are passed on to YouTube.\n\nIt does not read captions, comments or names, has no internet access, and saves nothing.</string>
+    <string name="service_description">Makes YouTube Shorts physically heavier to scroll. Heavy looks at the layout of the YouTube app to find the Shorts player, and takes a picture of it while you drag. It does not store or send anything it sees.</string>
+    <string name="disclosure">This is a proof build. It works only in YouTube Shorts, and gets heavier with every swipe.\n\nWhat the service reads: the names and positions of layout elements in YouTube, to tell when Shorts is open and where the buttons are. While Shorts is open it also hears that some other app or panel has opened, so it can get out of the way at once.\n\nScreenshots: when you touch the video, Heavy takes a picture of the YouTube window, so that it can move under your finger. The picture stays in memory for that drag only. It is never saved, read or sent.\n\nWhat it does: puts a transparent layer over the video, measures your drags, and sends one swipe when you have dragged enough. Taps are passed on to YouTube.\n\nIt does not read captions, comments or names, has no internet access, and saves nothing.</string>
     <string name="open_settings">Open accessibility settings</string>
     <string name="turn_off">Turn Heavy off</string>
     <string name="status_on">Heavy is ON</string>
     <string name="status_off">Heavy is OFF</string>
+    <string name="make_light">Make it light again</string>
+    <string name="make_heavier">Make it 10 swipes heavier</string>
 </resources>

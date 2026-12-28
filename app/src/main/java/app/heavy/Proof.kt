@@ -1,12 +1,13 @@
 package app.heavy
 
 /**
- * Step 1 only: the fixed weight, and counters shown on the main screen so the proof can be
+ * Step 1 only: the session's weight, and counters shown on the main screen so the proof can be
  * judged without a computer. Kept in memory, never saved, and holds no screen content.
  */
 object Proof {
-    /** Upward drag needed per video, in screen heights. */
-    const val WEIGHT = 0.8f
+    /** Swipes so far. Resets when Heavy restarts; saving it comes in step 2. */
+    var swipes = 0
+    val required get() = Weight.required(swipes)
 
     var state = "service not started"
     var absorbed = 0
@@ -21,10 +22,13 @@ object Proof {
     var worstTapDelayMs = 0L
     var scrollEventsSinceSwipe = 0
     var lastCheckMs = 0f
+    var lastPictureMs = 0L
+    var worstPictureMs = 0L
+    var picturesFailed = 0
 
     fun report() = """
         State: $state
-        Weight: $WEIGHT screen heights per video
+        Weight: $swipes swipes, ${"%.2f".format(required)} screen heights per video
         Drags absorbed: $absorbed
         Swipes sent / finished / cancelled: $swipesSent / $swipesFinished / $swipesCancelled
         Swipes back: $backSwipes
@@ -32,6 +36,7 @@ object Proof {
         Added tap delay, last / worst: $lastTapDelayMs / $worstTapDelayMs ms
         Own touches caught by mistake: $caughtOwnTouch
         Scroll events after the last swipe: $scrollEventsSinceSwipe
+        Picture ready after, last / worst: $lastPictureMs / $worstPictureMs ms, failed: $picturesFailed
         Last layout check: $lastCheckMs ms
     """.trimIndent()
 }

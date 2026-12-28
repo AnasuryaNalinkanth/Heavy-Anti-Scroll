@@ -19,8 +19,8 @@ android {
         applicationId = "app.heavy"
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1-proof"
+        versionCode = 2
+        versionName = "0.2-proof"
     }
 
     signingConfigs {

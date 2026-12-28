@@ -12,11 +12,13 @@ import android.view.ViewConfiguration
 @SuppressLint("ViewConstructor")
 class DragOverlay(
     context: Context,
-    screenHeight: Int,
+    private val screenHeight: Int,
     private val listener: Listener,
 ) : View(context) {
 
     interface Listener {
+        fun onFingerDown()
+        fun onDragging()
         fun onTap(x: Float, y: Float, liftedAt: Long)
         fun onLongPress(x: Float, y: Float)
         fun onNext()
@@ -34,7 +36,15 @@ class DragOverlay(
         screenHeight.toFloat(),
     )
 
-    fun refund() = tracker.refund(Proof.WEIGHT, SystemClock.uptimeMillis())
+    private var ticks = 0
+
+    val fingerDown get() = tracker.fingerDown
+
+    /** In pixels, upwards. */
+    fun pictureShift(): Float =
+        tracker.pictureShift(SystemClock.uptimeMillis(), Proof.required) * screenHeight
+
+    fun refund() = tracker.refund(Proof.required, SystemClock.uptimeMillis())
 
     // Not for screen readers: Heavy hides nothing and the app below stays reachable.
     @SuppressLint("ClickableViewAccessibility")
@@ -49,15 +59,25 @@ class DragOverlay(
                     Proof.caughtOwnTouch++
                 } else {
                     tracker.down(x, y, now)
+                    ticks = (tracker.progress(now, Proof.required) * TICKS).toInt()
+                    listener.onFingerDown()
                 }
-            MotionEvent.ACTION_MOVE ->
-                if (tracker.move(x, y, now, Proof.WEIGHT)) {
-                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                }
+            MotionEvent.ACTION_MOVE -> drag(x, y, now)
             MotionEvent.ACTION_UP -> if (!passingThrough) lift(x, y, now)
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> tracker.cancel()
         }
         return true
+    }
+
+    private fun drag(x: Float, y: Float, now: Long) {
+        if (tracker.move(x, y, now, Proof.required)) {
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        } else {
+            val reached = (tracker.progress(now, Proof.required) * TICKS).toInt()
+            if (reached in (ticks + 1) until TICKS) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            ticks = reached
+        }
+        listener.onDragging()
     }
 
     private fun lift(x: Float, y: Float, now: Long) {
@@ -71,5 +91,10 @@ class DragOverlay(
             DragTracker.Outcome.SIDEWAYS -> listener.onSideways(x0, y0, x, y, now - tracker.startAt)
             DragTracker.Outcome.NOTHING -> Proof.absorbed++
         }
+    }
+
+    private companion object {
+        /** Light ticks on the way to one video. The last one is the strong one. */
+        const val TICKS = 5
     }
 }

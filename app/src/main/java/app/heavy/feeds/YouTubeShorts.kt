@@ -13,8 +13,8 @@ object YouTubeShorts {
     private const val ID = "$PACKAGE:id/"
     private const val PLAYER = ID + "reel_recycler"
 
-    /** Things at the bottom that must stay uncovered. */
-    private val BOTTOM_BARS = arrayOf(ID + "reel_time_bar", ID + "pivot_bar")
+    private const val SEEK_BAR = ID + "reel_time_bar"
+    private const val PIVOT_BAR = ID + "pivot_bar"
 
     /** Comments, description and menus. They slide over the player inside the same window. */
     private val PANELS = arrayOf(
@@ -25,10 +25,11 @@ object YouTubeShorts {
     )
 
     /**
-     * Fills [out] with the player's area above the bottom bars and returns null,
+     * Fills [page] with the area that moves when you swipe, and [out] with the part of it above
+     * the seek bar, and returns null,
      * or returns the reason why Heavy must stay out of the way.
      */
-    fun findPlayer(root: AccessibilityNodeInfo, screen: Rect, out: Rect): String? {
+    fun findPlayer(root: AccessibilityNodeInfo, screen: Rect, page: Rect, out: Rect): String? {
         if (!largestVisible(root, PLAYER, out)) return "no Shorts player"
         if (!out.intersect(screen)) return "player is off screen"
         if (out.width() < screen.width() * 0.9f || out.height() < screen.height() * 0.6f) {
@@ -41,12 +42,17 @@ object YouTubeShorts {
                 bounds.height() > screen.height() * 0.1f
             ) return "a panel is open"
         }
-        for (id in BOTTOM_BARS) {
-            if (largestVisible(root, id, bounds) && bounds.top > out.centerY() && bounds.top < out.bottom) {
-                out.bottom = bounds.top
-            }
-        }
+        cutAbove(root, PIVOT_BAR, out)
+        page.set(out)
+        cutAbove(root, SEEK_BAR, out)
         return null
+    }
+
+    private fun cutAbove(root: AccessibilityNodeInfo, id: String, area: Rect) {
+        val bounds = Rect()
+        if (largestVisible(root, id, bounds) && bounds.top > area.centerY() && bounds.top < area.bottom) {
+            area.bottom = bounds.top
+        }
     }
 
     private fun largestVisible(root: AccessibilityNodeInfo, id: String, out: Rect): Boolean {

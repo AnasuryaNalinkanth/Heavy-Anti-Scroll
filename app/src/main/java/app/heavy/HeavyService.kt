@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -42,6 +43,16 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         PixelFormat.TRANSLUCENT,
     )
 
+    private var picture: PictureView? = null
+    private val pictureParams = LayoutParams().apply {
+        copyFrom(params)
+        flags = flags or LayoutParams.FLAG_NOT_TOUCHABLE
+    }
+    private var feedWindow = -1
+    private var capturing = false
+    private val page = Rect()
+    private val feedBounds = Rect()
+
     private val screen = Rect()
     private val area = Rect()
     private val other = Rect()
@@ -56,10 +67,12 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
     override fun onServiceConnected() {
         instance = this
         Proof.state = "waiting for YouTube"
-        params.gravity = Gravity.TOP or Gravity.LEFT
-        if (Build.VERSION.SDK_INT >= 30) {
-            params.fitInsetsTypes = 0
-            params.layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        for (p in arrayOf(params, pictureParams)) {
+            p.gravity = Gravity.TOP or Gravity.LEFT
+            if (Build.VERSION.SDK_INT >= 30) {
+                p.fitInsetsTypes = 0
+                p.layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
         }
         requestCheck(0)
     }
@@ -143,7 +156,9 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
             }
             val root = window.root ?: return "app window not readable"
             if (root.packageName != YouTubeShorts.PACKAGE) return "YouTube is not in front"
-            YouTubeShorts.findPlayer(root, screen, area)?.let { return it }
+            YouTubeShorts.findPlayer(root, screen, page, area)?.let { return it }
+            feedWindow = window.id
+            window.getBoundsInScreen(feedBounds)
             shrinkToVideo()
             if (area.isEmpty) return "no room for the overlay"
             // Keyboard, notification shade, incoming call, lock screen, floating video.
@@ -175,7 +190,7 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
     @SuppressLint("UnspecifiedRegisterReceiverFlag") // Screen off is sent only by the system.
     private fun show() {
         val current = overlay
-        if (current != null && same(area.left, params.x) && same(area.top, params.y) &&
+        if (current != null && page == picture?.page && same(area.left, params.x) && same(area.top, params.y) &&
             same(area.width(), params.width) && same(area.height(), params.height)
         ) return
         params.x = area.left
@@ -183,12 +198,17 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         params.width = area.width()
         params.height = area.height()
         val manager = getSystemService(WindowManager::class.java)
-        if (current != null) {
-            manager.updateViewLayout(current, params)
-            return
-        }
+        if (current != null) hide("moved")
+        pictureParams.x = page.left
+        pictureParams.y = page.top
+        pictureParams.width = page.width()
+        pictureParams.height = page.height()
         params.flags = params.flags and LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         val view = DragOverlay(this, screen.height(), this)
+        val pictureView = PictureView(this, Rect(page), view)
+        // The picture goes in first, so that it lies below the layer that catches the finger.
+        manager.addView(pictureView, pictureParams)
+        picture = pictureView
         manager.addView(view, params)
         overlay = view
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
@@ -200,10 +220,16 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
 
     private fun hide(reason: String) {
         Proof.state = "out of the way ($reason)"
+        val manager = getSystemService(WindowManager::class.java)
+        picture?.let {
+            picture = null
+            it.clear()
+            manager.removeViewImmediate(it)
+        }
         val view = overlay ?: return
         overlay = null
         main.removeCallbacks(restoreTouch)
-        getSystemService(WindowManager::class.java).removeViewImmediate(view)
+        manager.removeViewImmediate(view)
         unregisterReceiver(screenOff)
         listenToAllApps(false)
     }
@@ -221,15 +247,61 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         serviceInfo = info
     }
 
+    // --- The picture that moves with the finger ---
+
+    override fun onFingerDown() = takePicture(retry = true)
+
+    override fun onDragging() {
+        picture?.invalidate()
+    }
+
+    /**
+     * Android cancels every injected swipe while a real finger is down, so the video itself
+     * cannot move during a drag. A picture of it moves instead. It lives in graphics memory
+     * until the drag is over and is never saved or read.
+     */
+    private fun takePicture(retry: Boolean) {
+        val view = picture ?: return
+        if (Build.VERSION.SDK_INT < 34 || capturing || view.hasPicture) return
+        val asked = SystemClock.uptimeMillis()
+        capturing = true
+        takeScreenshotOfWindow(feedWindow, mainExecutor, object : TakeScreenshotCallback {
+            override fun onSuccess(screenshot: ScreenshotResult) {
+                capturing = false
+                val buffer = screenshot.hardwareBuffer
+                val bitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                buffer.close()
+                Proof.lastPictureMs = SystemClock.uptimeMillis() - asked
+                Proof.worstPictureMs = maxOf(Proof.worstPictureMs, Proof.lastPictureMs)
+                if (bitmap == null) return
+                // The finger may be gone again (a tap), or the feed may have closed.
+                if (picture === view && overlay?.fingerDown == true) view.show(bitmap, feedBounds) else bitmap.recycle()
+            }
+
+            override fun onFailure(errorCode: Int) {
+                capturing = false
+                Proof.picturesFailed++
+                // Android allows one picture per third of a second.
+                if (retry && errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                    main.postDelayed({ if (overlay?.fingerDown == true) takePicture(retry = false) }, PICTURE_RETRY_MS)
+                }
+            }
+        })
+    }
+
     // --- Sending touches to YouTube ---
 
     override fun onNext() {
+        picture?.letGo()
         Proof.swipesSent++
         Proof.scrollEventsSinceSwipe = 0
         val view = overlay
+        val started = SystemClock.uptimeMillis()
         swipe(SWIPE_FROM, SWIPE_TO) { finished ->
-            if (finished) {
+            // Cut off late, the swipe is already past half a page and the feed moves on by itself.
+            if (finished || SystemClock.uptimeMillis() - started > SWIPE_MS * 2 / 3) {
                 Proof.swipesFinished++
+                Proof.swipes++
             } else {
                 Proof.swipesCancelled++
                 if (overlay === view) view?.refund()
@@ -238,6 +310,7 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
     }
 
     override fun onPrevious() {
+        picture?.letGo()
         Proof.backSwipes++
         swipe(SWIPE_TO, SWIPE_FROM) {}
     }
@@ -347,12 +420,13 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
 
         // Longer than half a page, so a paging feed moves on even if the phone stutters and
         // the flick's speed is lost. Up to one page it can still only move one video.
-        private const val SWIPE_FROM = 0.78f
-        private const val SWIPE_TO = 0.22f
+        private const val SWIPE_FROM = 0.85f
+        private const val SWIPE_TO = 0.15f
         private const val SWIPE_MS = 150L
         private const val TAP_MS = 40L
         private const val LONG_PRESS_MS = 550L
         private const val TRIES = 3
+        private const val PICTURE_RETRY_MS = 200L
         private const val UNTOUCHABLE_DELAY_MS = 32L
         private const val ANSWER_LIMIT_MS = 500L
     }

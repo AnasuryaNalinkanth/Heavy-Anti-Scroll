@@ -36,6 +36,20 @@ class MainActivity : Activity() {
                 refresh()
             }
         }
+        val light = Button(this).apply {
+            setText(R.string.make_light)
+            setOnClickListener {
+                Proof.swipes = 0
+                refresh()
+            }
+        }
+        val heavier = Button(this).apply {
+            setText(R.string.make_heavier)
+            setOnClickListener {
+                Proof.swipes += 10
+                refresh()
+            }
+        }
         report = TextView(this).apply { setPadding(0, pad, 0, 0) }
 
         val column = LinearLayout(this).apply {
@@ -45,6 +59,8 @@ class MainActivity : Activity() {
             addView(disclosure)
             addView(open)
             addView(turnOff)
+            addView(light)
+            addView(heavier)
             addView(report)
         }
         setContentView(ScrollView(this).apply {
