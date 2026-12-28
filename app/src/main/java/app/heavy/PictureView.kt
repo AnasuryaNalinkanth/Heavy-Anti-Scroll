@@ -27,6 +27,7 @@ class PictureView(
     private var letGoAt = 0L
     private var shift = 0f
 
+    val flying get() = letGoAt != 0L
     val hasPicture get() = bitmap != null && letGoAt == 0L
 
     fun show(picture: Bitmap, windowBounds: Rect) {
@@ -55,7 +56,6 @@ class PictureView(
     override fun onDraw(canvas: Canvas) {
         val picture = bitmap ?: return
         val now = SystemClock.uptimeMillis()
-        val flying = letGoAt != 0L
         var gapAlpha = 255
         var y = shift
         if (flying) {

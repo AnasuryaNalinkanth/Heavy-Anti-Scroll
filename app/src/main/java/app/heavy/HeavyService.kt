@@ -16,6 +16,7 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
@@ -24,7 +25,6 @@ import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
-import app.heavy.feeds.YouTubeShorts
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import kotlin.math.abs
@@ -34,6 +34,16 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
     private val main = Handler(Looper.getMainLooper())
     private val check = Runnable { evaluate() }
     private var checkAt = 0L
+
+    private lateinit var store: Store
+    private var feeds = emptyList<Feed>()
+
+    /** The feed that is open. It stays set while comments or a menu cover the video. */
+    private var feed: Feed? = null
+    private val counter = MoveCounter()
+    private var countedAt = 0L
+    private var enteredAt = 0L
+    private var cpuAtEntry = 0L
 
     private var overlay: DragOverlay? = null
     private val params = LayoutParams(
@@ -59,14 +69,15 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
     private val covered = ArrayList<Rect>()
 
     private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = hide("screen off")
+        override fun onReceive(context: Context, intent: Intent) = leaveFeed("screen off")
     }
 
     // --- Lifecycle ---
 
     override fun onServiceConnected() {
         instance = this
-        Proof.state = "waiting for YouTube"
+        store = Store(this)
+        applySettings()
         for (p in arrayOf(params, pictureParams)) {
             p.gravity = Gravity.TOP or Gravity.LEFT
             if (Build.VERSION.SDK_INT >= 30) {
@@ -77,7 +88,16 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         requestCheck(0)
     }
 
-    override fun onInterrupt() = hide("interrupted")
+    /** The main screen calls this after every change. */
+    fun applySettings() {
+        leaveFeed("waiting for a feed")
+        feeds = Feed.ALL.filter(store::isOn)
+        listenTo(allApps = false)
+    }
+
+    fun weight() = store.weight(feed != null)
+
+    override fun onInterrupt() = leaveFeed("interrupted")
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         hide("rotating")
@@ -96,10 +116,10 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
 
     /** adb shell dumpsys activity service app.heavy/.HeavyService */
     override fun dump(fd: FileDescriptor, writer: PrintWriter, args: Array<String>) =
-        writer.println(Proof.report())
+        writer.println("    Weight: ${weight()} of ${store.freeSwipes + store.swipesToStop}, today ${store.today()}\n" + Stats.report())
 
     private fun shutDown() {
-        hide("service off")
+        leaveFeed("service off")
         main.removeCallbacksAndMessages(null)
         instance = null
     }
@@ -111,10 +131,23 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
             // Any app: something opened, closed or moved. React quickly.
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> requestCheck(WINDOW_DELAY_MS)
-            else -> {
-                if (event.packageName != YouTubeShorts.PACKAGE) return
-                if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) Proof.scrollEventsSinceSwipe++
-                requestCheck(CONTENT_DELAY_MS)
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                val open = feed ?: return requestCheck(CONTENT_DELAY_MS)
+                if (event.packageName?.toString() !in open.packages) return
+                // Instagram keeps a hidden copy of its pager, which also reports scrolling.
+                if (event.source?.isVisibleToUser == false) return
+                val now = SystemClock.uptimeMillis()
+                counter.scrolled(now, event.fromIndex, event.itemCount, event.scrollDeltaX, event.scrollDeltaY)
+                requestCheck(MoveCounter.QUIET_MS + 50)
+            }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                val open = feed
+                if (open != null && event.packageName?.toString() !in open.packages) return
+                // Progress bars and captions change all the time. Only new or removed parts matter.
+                val types = event.contentChangeTypes
+                if (types == AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED || types and STRUCTURE != 0) {
+                    requestCheck(CONTENT_DELAY_MS)
+                }
             }
         }
     }
@@ -132,47 +165,126 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         checkAt = 0L
         val started = System.nanoTime()
         try {
-            val problem = locate()
-            if (problem == null) show() else hide(problem)
+            val found = locate()
+            when (sight) {
+                Feed.Sight.ABSENT -> leaveFeed(reason)
+                Feed.Sight.COVERED -> hide(reason)
+                Feed.Sight.CLEAR -> if (found != null) inFeed(found)
+            }
         } catch (e: RuntimeException) {
             // Windows and nodes can vanish while we look at them. Unsure means out of the way.
             hide("check failed: ${e.javaClass.simpleName}")
         }
-        Proof.lastCheckMs = (System.nanoTime() - started) / 1_000_000f
+        Stats.checks++
+        Stats.worstCheckMs = maxOf(Stats.worstCheckMs, (System.nanoTime() - started) / 1_000_000f)
     }
 
-    /** Fills [area] with the part to cover, or returns why nothing may be covered. */
-    private fun locate(): String? {
+    /** What the last [locate] saw, and why. */
+    private var sight = Feed.Sight.ABSENT
+    private var reason = ""
+
+    private fun see(what: Feed.Sight, why: String): Feed? {
+        sight = what
+        reason = why
+        return null
+    }
+
+    /** Returns the feed that can be covered, with [page] and [area] filled in, or null. */
+    private fun locate(): Feed? {
         readScreenSize()
         covered.clear()
-        // Windows come front to back. Only the frontmost app window may be the feed.
+        // Windows come front to back. Only the frontmost app may be the feed.
         for (window in windows) {
             if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
-            if (window.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER) return "split screen"
+            if (window.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER) {
+                return see(Feed.Sight.ABSENT, "split screen")
+            }
             if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION || window.isInPictureInPictureMode) {
                 window.getBoundsInScreen(other)
                 covered.add(Rect(other))
                 continue
             }
-            val root = window.root ?: return "app window not readable"
-            if (root.packageName != YouTubeShorts.PACKAGE) return "YouTube is not in front"
-            YouTubeShorts.findPlayer(root, screen, page, area)?.let { return it }
+            val root = window.root ?: return see(Feed.Sight.ABSENT, "app window not readable")
+            val app = root.packageName?.toString()
+            val found = feeds.find { app in it.packages }
+            if (found == null) return see(Feed.Sight.ABSENT, "no feed app in front")
+            when (found.look(root, screen, page, area)) {
+                Feed.Sight.ABSENT -> return see(Feed.Sight.ABSENT, "no video feed in ${found.name}")
+                Feed.Sight.COVERED -> return see(Feed.Sight.COVERED, "a panel is open in ${found.name}")
+                Feed.Sight.CLEAR -> Unit
+            }
             feedWindow = window.id
             window.getBoundsInScreen(feedBounds)
             shrinkToVideo()
-            if (area.isEmpty) return "no room for the overlay"
+            if (area.isEmpty) return see(Feed.Sight.ABSENT, "no room for the overlay")
             // Keyboard, notification shade, incoming call, lock screen, floating video.
-            for (rect in covered) if (Rect.intersects(rect, area)) return "something is on top"
-            return null
+            for (rect in covered) {
+                if (Rect.intersects(rect, area)) return see(Feed.Sight.COVERED, "something is on top")
+            }
+            sight = Feed.Sight.CLEAR
+            return found
         }
-        return "no app window"
+        return see(Feed.Sight.ABSENT, "no app window")
+    }
+
+    // --- In and out of a feed ---
+
+    @SuppressLint("UnspecifiedRegisterReceiverFlag") // Screen off is sent only by the system.
+    private fun inFeed(found: Feed) {
+        val now = SystemClock.uptimeMillis()
+        if (feed != found) {
+            leaveFeed("changing feeds")
+            feed = found
+            store.enterFeed()
+            counter.open(now)
+            enteredAt = now
+            cpuAtEntry = Process.getElapsedCpuTime()
+            registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            listenTo(allApps = true)
+            // An app that opened just before the filter was lifted sent no event. Look once more.
+            requestCheck(SETTLE_MS)
+        }
+        if (counter.pending) {
+            val move = counter.settle(now, page.height())
+            if (move != 0) Stats.movesSeen++
+            if (counter.pending) requestCheck(MoveCounter.QUIET_MS)
+            // With the overlay up, swipes are counted when they are sent.
+            if (overlay == null) {
+                if (move > 0) {
+                    store.countSwipe()
+                    countedAt = now
+                } else if (move < 0 && now - countedAt < UNDO_MS) {
+                    store.uncountSwipe() // Pulled, held and let go: it slid back, so it was no swipe.
+                    countedAt = 0L
+                }
+            }
+        }
+        if (store.beyondFree() < 0f && found.reportsSwipes) {
+            hide("${found.name}, free swipes")
+        } else {
+            show(found)
+        }
+    }
+
+    private fun leaveFeed(why: String) {
+        hide(why)
+        if (feed == null) return
+        feed = null
+        store.stillInFeed() // The time away starts now.
+        Stats.feedMs += SystemClock.uptimeMillis() - enteredAt
+        Stats.feedCpuMs += Process.getElapsedCpuTime() - cpuAtEntry
+        unregisterReceiver(screenOff)
+        listenTo(allApps = false)
     }
 
     /** Leaves the button column, the seek bar, the top bar and the back-gesture edges free. */
     private fun shrinkToVideo() {
-        area.left = maxOf(area.left, screen.left + dp(EDGE_DP))
-        area.right = minOf(area.right, screen.right - dp(BUTTONS_DP))
-        area.top = maxOf(area.top, screen.top + dp(TOP_DP))
+        // Close to the full stop the buttons and the top bar are covered as well, or a drag that
+        // starts there would still scroll. Taps on them are passed on like any other.
+        val all = store.nearlyStopped()
+        area.left = maxOf(area.left, screen.left + dp(if (all) THIN_EDGE_DP else EDGE_DP))
+        area.right = minOf(area.right, screen.right - dp(if (all) THIN_EDGE_DP else BUTTONS_DP))
+        area.top = maxOf(area.top, screen.top + dp(if (all) STATUS_BAR_DP else TOP_DP))
         area.bottom = minOf(area.bottom - dp(SEEK_DP), screen.bottom - dp(BOTTOM_DP))
     }
 
@@ -187,12 +299,13 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
 
     // --- The overlay ---
 
-    @SuppressLint("UnspecifiedRegisterReceiverFlag") // Screen off is sent only by the system.
-    private fun show() {
+    private fun show(found: Feed) {
         val current = overlay
+        current?.required = store.required()
         if (current != null && page == picture?.page && same(area.left, params.x) && same(area.top, params.y) &&
             same(area.width(), params.width) && same(area.height(), params.height)
         ) return
+        if (current != null && (current.fingerDown || picture?.flying == true)) return requestCheck(SETTLE_MS)
         params.x = area.left
         params.y = area.top
         params.width = area.width()
@@ -211,15 +324,12 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         picture = pictureView
         manager.addView(view, params)
         overlay = view
-        registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
-        listenToAllApps(true)
-        Proof.state = "active in Shorts"
-        // An app that opened just before the filter was lifted sent no event. Look once more.
-        requestCheck(SETTLE_MS)
+        view.required = store.required()
+        Stats.state = "active in ${found.name}"
     }
 
-    private fun hide(reason: String) {
-        Proof.state = "out of the way ($reason)"
+    private fun hide(why: String) {
+        Stats.state = "out of the way ($why)"
         val manager = getSystemService(WindowManager::class.java)
         picture?.let {
             picture = null
@@ -230,20 +340,23 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         overlay = null
         main.removeCallbacks(restoreTouch)
         manager.removeViewImmediate(view)
-        unregisterReceiver(screenOff)
-        listenToAllApps(false)
     }
 
     private fun same(a: Int, b: Int) = abs(a - b) <= dp(4)
 
     /**
-     * Android delivers no event at all when an app outside packageNames opens. So while the
-     * overlay is up, and only then, the filter is lifted and window events of every app arrive.
-     * They only trigger a check; nothing is read from them.
+     * Android delivers no event at all when an app outside packageNames opens. So while a feed is
+     * open, and only then, the filter is lifted and window events of every app arrive. They only
+     * trigger a check; nothing is read from them.
      */
-    private fun listenToAllApps(all: Boolean) {
+    private fun listenTo(allApps: Boolean) {
         val info = serviceInfo ?: return
-        info.packageNames = if (all) null else arrayOf(YouTubeShorts.PACKAGE)
+        info.packageNames = when {
+            allApps -> null
+            // An empty list would mean every app, so with all switches off Heavy listens to itself.
+            feeds.isEmpty() -> arrayOf(packageName)
+            else -> feeds.flatMap { it.packages }.toTypedArray()
+        }
         serviceInfo = info
     }
 
@@ -271,8 +384,8 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
                 val buffer = screenshot.hardwareBuffer
                 val bitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
                 buffer.close()
-                Proof.lastPictureMs = SystemClock.uptimeMillis() - asked
-                Proof.worstPictureMs = maxOf(Proof.worstPictureMs, Proof.lastPictureMs)
+                Stats.lastPictureMs = SystemClock.uptimeMillis() - asked
+                Stats.worstPictureMs = maxOf(Stats.worstPictureMs, Stats.lastPictureMs)
                 if (bitmap == null) return
                 // The finger may be gone again (a tap), or the feed may have closed.
                 if (picture === view && overlay?.fingerDown == true) view.show(bitmap, feedBounds) else bitmap.recycle()
@@ -280,7 +393,7 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
 
             override fun onFailure(errorCode: Int) {
                 capturing = false
-                Proof.picturesFailed++
+                Stats.picturesFailed++
                 // Android allows one picture per third of a second.
                 if (retry && errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                     main.postDelayed({ if (overlay?.fingerDown == true) takePicture(retry = false) }, PICTURE_RETRY_MS)
@@ -289,21 +402,19 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         })
     }
 
-    // --- Sending touches to YouTube ---
+    // --- Sending touches to the app below ---
 
     override fun onNext() {
         picture?.letGo()
-        Proof.swipesSent++
-        Proof.scrollEventsSinceSwipe = 0
+        Stats.swipesSent++
         val view = overlay
-        val started = SystemClock.uptimeMillis()
         swipe(SWIPE_FROM, SWIPE_TO) { finished ->
-            // Cut off late, the swipe is already past half a page and the feed moves on by itself.
-            if (finished || SystemClock.uptimeMillis() - started > SWIPE_MS * 2 / 3) {
-                Proof.swipesFinished++
-                Proof.swipes++
+            if (finished) {
+                store.countSwipe()
+                overlay?.required = store.required()
+                requestCheck(SETTLE_MS)
             } else {
-                Proof.swipesCancelled++
+                Stats.swipesCancelled++
                 if (overlay === view) view?.refund()
             }
         }
@@ -311,31 +422,39 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
 
     override fun onPrevious() {
         picture?.letGo()
-        Proof.backSwipes++
         swipe(SWIPE_TO, SWIPE_FROM) {}
     }
 
     /**
-     * A short flick, always one page long, so a paging feed moves one video at most. It starts
-     * in the uncovered button column. A touch belongs to the window it starts in, so the
-     * overlay cannot catch it and never has to be switched off for a swipe.
+     * A short flick, never longer than a page, so a paging feed moves one video at most. A touch
+     * belongs to the window it starts in. So it starts beside the overlay, in the button column,
+     * and the overlay can stay in place and keep catching the finger. When the column is covered
+     * as well, a swipe forward starts in the narrow gap above the seek bar. Swiping back has no
+     * such gap and is passed through like a tap.
      */
     private fun swipe(from: Float, to: Float, done: (Boolean) -> Unit) {
-        val x = (area.right + screen.right - dp(EDGE_DP)) / 2f
-        val path = Path().apply {
-            moveTo(x, screen.height() * from)
-            lineTo(x, screen.height() * to)
+        val x = screen.right - dp((BUTTONS_DP + EDGE_DP) / 2).toFloat()
+        val columnCovered = x < params.x + params.width
+        val forward = from > to
+        val start = if (columnCovered && forward) {
+            params.y + params.height + dp(SEEK_DP) / 2f
+        } else {
+            page.top + page.height() * from
         }
-        send(path, SWIPE_MS, done)
+        val path = Path().apply {
+            moveTo(x, start)
+            lineTo(x, page.top + page.height() * to)
+        }
+        if (columnCovered && !forward) passThrough(path, SWIPE_MS, done) else send(path, SWIPE_MS, done)
     }
 
     override fun onTap(x: Float, y: Float, liftedAt: Long) = passThrough(point(x, y), TAP_MS) { finished ->
         if (finished) {
-            Proof.taps++
-            Proof.lastTapDelayMs = SystemClock.uptimeMillis() - liftedAt
-            Proof.worstTapDelayMs = maxOf(Proof.worstTapDelayMs, Proof.lastTapDelayMs)
+            Stats.taps++
+            Stats.lastTapDelayMs = SystemClock.uptimeMillis() - liftedAt
+            Stats.worstTapDelayMs = maxOf(Stats.worstTapDelayMs, Stats.lastTapDelayMs)
         } else {
-            Proof.tapsFailed++
+            Stats.tapsFailed++
         }
     }
 
@@ -393,12 +512,16 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
     }
 
     private fun send(path: Path, durationMs: Long, done: (Boolean) -> Unit) {
+        val started = SystemClock.uptimeMillis()
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
         val callback = object : GestureResultCallback() {
             override fun onCompleted(description: GestureDescription) = done(true)
-            override fun onCancelled(description: GestureDescription) = done(false)
+
+            // Cut off late, a swipe is already past half a page and the feed moves on by itself.
+            override fun onCancelled(description: GestureDescription) =
+                done(durationMs == SWIPE_MS && SystemClock.uptimeMillis() - started > LATE_MS)
         }
         if (!dispatchGesture(gesture, callback, main)) done(false)
     }
@@ -411,8 +534,15 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         private const val WINDOW_DELAY_MS = 50L
         private const val CONTENT_DELAY_MS = 300L
         private const val SETTLE_MS = 500L
+        private const val UNDO_MS = 2500L
+
+        private const val STRUCTURE = AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE or
+            AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED or
+            AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED
 
         private const val EDGE_DP = 32
+        private const val THIN_EDGE_DP = 12
+        private const val STATUS_BAR_DP = 40
         private const val BUTTONS_DP = 76
         private const val TOP_DP = 96
         private const val SEEK_DP = 16
@@ -423,6 +553,7 @@ class HeavyService : AccessibilityService(), DragOverlay.Listener {
         private const val SWIPE_FROM = 0.85f
         private const val SWIPE_TO = 0.15f
         private const val SWIPE_MS = 150L
+        private const val LATE_MS = 130L
         private const val TAP_MS = 40L
         private const val LONG_PRESS_MS = 550L
         private const val TRIES = 3

@@ -1,12 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Heavy</string>
-    <string name="service_description">Makes YouTube Shorts physically heavier to scroll. Heavy looks at the layout of the YouTube app to find the Shorts player, and takes a picture of it while you drag. It does not store or send anything it sees.</string>
-    <string name="disclosure">This is a proof build. It works only in YouTube Shorts, and gets heavier with every swipe.\n\nWhat the service reads: the names and positions of layout elements in YouTube, to tell when Shorts is open and where the buttons are. While Shorts is open it also hears that some other app or panel has opened, so it can get out of the way at once.\n\nScreenshots: when you touch the video, Heavy takes a picture of the YouTube window, so that it can move under your finger. The picture stays in memory for that drag only. It is never saved, read or sent.\n\nWhat it does: puts a transparent layer over the video, measures your drags, and sends one swipe when you have dragged enough. Taps are passed on to YouTube.\n\nIt does not read captions, comments or names, has no internet access, and saves nothing.</string>
-    <string name="open_settings">Open accessibility settings</string>
+    <string name="service_description">Makes YouTube Shorts, Instagram Reels and TikTok physically heavier to scroll. Heavy looks at the layout of these apps to find the video feed, and takes a picture of it while you drag. It does not store or send anything it sees.</string>
+
+    <string name="status_on">Heavy is on</string>
+    <string name="status_off">Heavy is off</string>
+    <string name="open_settings">Turn on in accessibility settings</string>
     <string name="turn_off">Turn Heavy off</string>
-    <string name="status_on">Heavy is ON</string>
-    <string name="status_off">Heavy is OFF</string>
-    <string name="make_light">Make it light again</string>
-    <string name="make_heavier">Make it 10 swipes heavier</string>
+
+    <string name="weight_free">Weight: light. %1$d free swipes left</string>
+    <string name="weight_heavy">Weight: %1$d%% of a full stop</string>
+    <string name="weight_stopped">Weight: full stop. Time away makes it lighter</string>
+    <string name="today">Swipes today: %1$d</string>
+    <string name="light_in">Light again after %1$d minutes away</string>
+    <string name="reset">Reset weight</string>
+
+    <string name="apps">Works in</string>
+    <string name="free_swipes">Free swipes: %1$d</string>
+    <string name="to_stop">Swipes from light to full stop: %1$d</string>
+    <string name="recovery">Swipes lighter per minute away: %1$s</string>
+
+    <string name="what_title">What Heavy reads</string>
+    <string name="what">Layout: the names and positions of layout elements in the apps above, to tell when a video feed is open and where its buttons are. It does not read captions, comments or names.\n\nOther apps: while a feed is open, Heavy also hears that some other app or panel has opened, so that it can get out of the way at once.\n\nPictures: when you touch a heavy video, Heavy takes a picture of that app\'s window so that it can move under your finger. The picture stays in memory for that drag only. It is never saved, read or sent.\n\nTouches: a transparent layer over the video measures your drags and sends one swipe when you have dragged enough. Taps are passed on.\n\nSaved on this phone: the weight, its time, today\'s swipe count and these settings. Heavy has no internet access.</string>
+    <string name="numbers">Test numbers</string>
 </resources>

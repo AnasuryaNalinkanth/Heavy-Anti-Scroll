@@ -64,8 +64,8 @@ class DragTracker(
         else -> Weight.pictureShift(effort.at(now), required)
     }
 
-    /** How much of the needed effort is there, from 0 to 1 and beyond. */
-    fun progress(now: Long, required: Float) = effort.at(now) / required
+    /** Effort collected so far, in screen heights. */
+    fun effort(now: Long) = effort.at(now)
 
     fun up(now: Long): Outcome {
         val outcome = when (mode) {
